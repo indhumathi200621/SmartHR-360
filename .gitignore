@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+server/uploads/faces/
+server/uploads/leave-docs/
+server/.env
+client/.env
+client/dist/
+server/uploads/
