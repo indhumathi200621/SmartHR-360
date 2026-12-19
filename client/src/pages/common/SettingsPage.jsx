@@ -1,6 +1,6 @@
-import { CalendarDays, CheckCircle2, KeyRound, MapPin, Moon, Save, ShieldCheck, Sun, UserRound, LocateFixed } from 'lucide-react';
+import { CalendarDays, CheckCircle2, KeyRound, LogOut, MapPin, Moon, Save, ShieldCheck, Sun, UserRound, LocateFixed } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import useTheme from '../../context/useTheme';
 import useAuth from '../../context/useAuth';
 import api from '../../lib/api';
@@ -13,8 +13,9 @@ const settingsTabs = [
 ];
 
 export default function SettingsPage() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { theme, setTheme } = useTheme();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isHr = user.role === 'HR_MANAGER';
   const tabs = isHr ? [...settingsTabs, { id: 'geofence', label: 'Office GPS & Geofence', icon: MapPin }] : settingsTabs;
@@ -31,6 +32,8 @@ export default function SettingsPage() {
   const [holidays, setHolidays] = useState([]);
   const [holidayError, setHolidayError] = useState('');
   const [holidaysLoading, setHolidaysLoading] = useState(true);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
     if (!isHr || currentTab !== 'geofence') return undefined;
@@ -65,6 +68,19 @@ export default function SettingsPage() {
 
   function changeTab(tab) {
     setSearchParams(tab === 'profile' ? {} : { tab });
+  }
+
+  async function handleLogout() {
+    setLogoutError('');
+    setLogoutBusy(true);
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } catch {
+      setLogoutError('Could not sign out. Please try again.');
+    } finally {
+      setLogoutBusy(false);
+    }
   }
 
   async function handlePasswordSubmit(event) {
@@ -167,12 +183,17 @@ export default function SettingsPage() {
               <div className="profile-details-grid">
                 <ProfileField label="Full name" value={user.name} />
                 <ProfileField label="Employee ID" value={user.employeeId} />
-                <ProfileField label="Work email" value={user.email} />
+                <ProfileField label="Work email" value={user.email?.toLowerCase() || ''} className="profile-email-field" />
                 <ProfileField label="Designation" value={user.designation || 'Not specified'} />
                 <ProfileField label="Phone" value={user.phone || 'Not specified'} />
                 <ProfileField label="Role" value={user.role.replaceAll('_', ' ')} />
               </div>
               <div className="theme-setting-row"><span className="theme-setting-icon">{theme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}</span><div><strong>Appearance</strong><span>Choose the theme for your workspace.</span></div><div className="theme-segment"><button type="button" className={theme === 'light' ? 'selected' : ''} onClick={() => setTheme('light')}><Sun size={14} /> Light</button><button type="button" className={theme === 'dark' ? 'selected' : ''} onClick={() => setTheme('dark')}><Moon size={14} /> Dark</button></div></div>
+              <div className="profile-signout-row">
+                <div><strong>Sign out</strong><span>End your SmartHR 360 session on this device.</span></div>
+                <button className="settings-signout-button" type="button" onClick={handleLogout} disabled={logoutBusy}><LogOut size={16} />{logoutBusy ? 'Signing out…' : 'Sign Out / Logout'}</button>
+              </div>
+              {logoutError && <p className="form-feedback error" role="alert">{logoutError}</p>}
             </div>
           )}
           {currentTab === 'security' && (
@@ -237,6 +258,6 @@ export default function SettingsPage() {
   );
 }
 
-function ProfileField({ label, value }) {
-  return <div className="profile-field"><span>{label}</span><strong>{value}</strong></div>;
+function ProfileField({ label, value, className = '' }) {
+  return <div className={`profile-field${className ? ` ${className}` : ''}`}><span>{label}</span><strong>{value}</strong></div>;
 }

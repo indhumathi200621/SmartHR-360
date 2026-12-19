@@ -239,6 +239,7 @@ export default function AppLayout() {
           <div className="mobile-header-actions">
             <ThemeToggle />
             <button className="icon-button notification-button" type="button" onClick={() => setNotificationsOpen((value) => !value)} aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}><Bell size={18} />{unreadCount > 0 && <i>{unreadCount > 9 ? '9+' : unreadCount}</i>}</button>
+            <button className="icon-button mobile-logout-button" type="button" onClick={handleLogout} aria-label="Log out" title="Log out"><LogOut size={18} /></button>
           </div>
           <AnimatePresence>
             {notificationsOpen && <motion.div className="notification-popover mobile-notification" initial={{ opacity: 0, y: -7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -7 }}>{notificationPanel()}</motion.div>}
