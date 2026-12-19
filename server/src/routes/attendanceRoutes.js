@@ -5,6 +5,7 @@ const {
   checkOut,
   deleteFace,
   enrollFace,
+  enrollFaceForUser,
   getCompanyAttendance,
   getFaceStatus,
   getMyAttendance,
@@ -29,6 +30,7 @@ const verificationRateLimiter = rateLimit({
 router.use(requireAuth, requireRole(...allowedRoles));
 router.get('/face/status', getFaceStatus);
 router.post('/face/enroll', enrollFace);
+router.post('/face/enroll-for-user/:userId', requireRole('HR_MANAGER'), enrollFaceForUser);
 router.delete('/face', deleteFace);
 router.post('/check-in', verificationRateLimiter, checkIn);
 router.post('/check-out', verificationRateLimiter, checkOut);

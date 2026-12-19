@@ -131,6 +131,7 @@ export default function AttendancePage() {
   const [cameraReady, setCameraReady] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
+  const [detectedFaceCount, setDetectedFaceCount] = useState(0);
   const [liveBlink, setLiveBlink] = useState(false);
   const [faceMessage, setFaceMessage] = useState('Start the camera to detect your face.');
   const [gps, setGps] = useState(null);
@@ -217,12 +218,13 @@ export default function AttendancePage() {
       if (!active || detecting || !video || video.readyState < 2 || video.videoWidth <= 0) return;
       detecting = true;
       try {
-        const detection = await faceapi
-          .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }))
+        const detections = await faceapi
+          .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }))
           .withFaceLandmarks()
-          .withFaceDescriptor();
+          .withFaceDescriptors();
         if (!active) return;
-        if (!detection) {
+        setDetectedFaceCount(detections.length);
+        if (detections.length === 0) {
           drawDetectionOverlay(overlayRef.current, video, null);
           descriptorRef.current = null;
           visibleFrameCountRef.current = 0;
@@ -233,10 +235,23 @@ export default function AttendancePage() {
           setFaceMessage('No face detected — center your face in good light');
           return;
         }
+        if (detections.length > 1) {
+          drawDetectionOverlay(overlayRef.current, video, null);
+          descriptorRef.current = null;
+          visibleFrameCountRef.current = 0;
+          livenessRef.current = false;
+          setLiveBlink(false);
+          setDescriptorReady(false);
+          setFaceDetected(false);
+          setFaceMessage('Multiple faces detected — ensure only you are in view');
+          return;
+        }
+        const detection = detections[0];
         const descriptor = Array.from(detection.descriptor);
         if (descriptor.length !== 128 || !descriptor.every(Number.isFinite)) {
           drawDetectionOverlay(overlayRef.current, video, null);
           descriptorRef.current = null;
+          setDetectedFaceCount(0);
           visibleFrameCountRef.current = 0;
           livenessRef.current = false;
           setLiveBlink(false);
@@ -259,6 +274,7 @@ export default function AttendancePage() {
         if (active) {
           drawDetectionOverlay(overlayRef.current, video, null);
           descriptorRef.current = null;
+          setDetectedFaceCount(0);
           visibleFrameCountRef.current = 0;
           livenessRef.current = false;
           setLiveBlink(false);
@@ -308,6 +324,7 @@ export default function AttendancePage() {
     setVideoReady(false);
     setCameraReady(false);
     descriptorRef.current = null;
+    setDetectedFaceCount(0);
     visibleFrameCountRef.current = 0;
     setDescriptorReady(false);
     setFaceDetected(false);
@@ -353,6 +370,7 @@ export default function AttendancePage() {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     descriptorRef.current = null;
+    setDetectedFaceCount(0);
     visibleFrameCountRef.current = 0;
     setDescriptorReady(false);
     setVideoReady(false);
@@ -453,6 +471,7 @@ export default function AttendancePage() {
         longitude: gps.longitude,
         accuracy: gps.accuracy,
         liveDescriptor: descriptorRef.current,
+        faceCount: detectedFaceCount,
         livenessPassed: liveBlink,
         snapshot,
       });
@@ -465,6 +484,7 @@ export default function AttendancePage() {
         distanceMeters: data.verification?.distanceMeters,
         accuracyMeters: data.verification?.accuracyMeters,
         totalWorkingMinutes: data.attendance.totalWorkingMinutes,
+        identityPrediction: data.verification,
       });
       setAttemptMessage(null);
       await loadAttendance();
@@ -475,7 +495,12 @@ export default function AttendancePage() {
       if (response?.verification?.gpsPassed === false) failedSteps.push('location');
       if (!failedSteps.length) failedSteps.push('attendance');
       setFailureSteps(failedSteps);
-      setVerificationResult(response?.verification || null);
+      setVerificationResult(response?.verification || (response?.predictionMessage
+        ? {
+          ...response,
+          failureReason: response?.error || null,
+        }
+        : null));
       setAttemptMessage({
         type: 'error',
         text: response?.verification?.failureReason || response?.error || error.message || 'Attendance verification failed.',
@@ -575,6 +600,10 @@ export default function AttendancePage() {
         {models.error ? <AlertCircle size={16} /> : models.ready ? <CheckCircle2 size={16} /> : <span className="loading-spinner" />}
         <span>{models.error || (models.ready ? 'Face models ready' : 'Loading face AI models...')}</span>
       </div>
+      {faceStatus && !faceStatus.isEnrolled && <div className="attendance-enrollment-required" role="alert">
+        <Fingerprint size={19} />
+        <div><strong>Face enrollment required before attendance</strong><span>Enroll your face below before you can check in or check out.</span></div>
+      </div>}
       <section className="attendance-step-card gps-status-step" aria-labelledby="gps-status-heading">
         <div className="attendance-step-heading"><span className="attendance-step-number"><MapPin size={16} /></span><div><h2 id="gps-status-heading">Live GPS &amp; Geofence Status</h2><p>Check your current position and distance from Virtual Tech Services in Ambattur, Chennai.</p></div></div>
         <div className="live-gps-card">
@@ -676,6 +705,7 @@ export default function AttendancePage() {
                     </div>
                   </div>
                 ))}
+                <IdentityPrediction prediction={verificationResult} />
               </div>
               {attemptMessage?.type === 'error' && failureSteps.length > 0 && <div className="attendance-step-failure" role="alert">
                 <strong>Failed step{failureSteps.length > 1 ? 's' : ''}: {failureSteps.map((step) => verificationSteps.find((item) => item.id === step)?.label || step).join(', ')}</strong>
@@ -705,6 +735,7 @@ export default function AttendancePage() {
           <div><span>GPS accuracy</span><strong>{Number.isFinite(confirmation.accuracyMeters) ? `${confirmation.accuracyMeters} m` : 'Unavailable'}</strong></div>
           {confirmation.action === 'CHECK_OUT' && <div><span>Working hours</span><strong>{formatWorkingDuration(confirmation.totalWorkingMinutes)}</strong></div>}
         </div>
+        <IdentityPrediction prediction={confirmation.identityPrediction} />
         <button className="secondary-button attendance-success-dismiss" type="button" onClick={() => setConfirmation(null)}>Done</button>
       </section>}
 
@@ -762,7 +793,7 @@ function CameraPanel({ videoRef, overlayRef, cameraState, cameraReady, onVideoRe
         <canvas ref={overlayRef} className="attendance-face-overlay" aria-hidden="true" />
         {!cameraReady && <div className="camera-placeholder"><span><Camera size={24} /></span><strong>Live face camera</strong><small>Face detection uses this device's camera</small></div>}
         {cameraReady && <span className="camera-live-badge"><i /> Live preview</span>}
-        {cameraReady && <span className={`face-detected-badge${faceDetected ? ' detected' : ''}`}>{faceDetected ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}{faceDetected ? liveBlink ? 'Live check passed' : 'Face detected • Ready to enroll' : 'No face detected — center your face in good light'}</span>}
+        {cameraReady && <span className={`face-detected-badge${faceDetected ? ' detected' : ''}`}>{faceDetected ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}{faceDetected ? liveBlink ? 'Live check passed' : 'Face detected • Ready to enroll' : faceMessage}</span>}
       </div>
       <div className="attendance-face-status"><StatusIcon state={faceDetected ? 'ready' : cameraState.state} /><span>{modelsError || (modelsReady ? faceMessage : 'Loading face AI models...')}</span></div>
       {cameraState.state === 'error' && <p className="attendance-inline-error">{cameraState.message}</p>}
@@ -773,6 +804,25 @@ function CameraPanel({ videoRef, overlayRef, cameraState, cameraReady, onVideoRe
 
 function CheckLine({ label, passed }) {
   return <div className="attendance-check-line"><span>{label}</span><strong className={passed ? 'passed' : ''}>{passed ? 'Passed' : 'Required'}{passed && <CheckCircle2 size={13} />}</strong></div>;
+}
+
+function IdentityPrediction({ prediction }) {
+  const known = Boolean(prediction?.predictionMessage);
+  const passed = prediction?.facePassed === true;
+  return (
+    <div className={`attendance-identity-prediction${known ? passed ? ' passed' : ' failed' : ''}`} role={known && !passed ? 'alert' : 'status'}>
+      <span className="attendance-identity-icon">{known && passed ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}</span>
+      <div>
+        <strong>{known ? prediction.predictionMessage : 'Identity prediction appears after server verification.'}</strong>
+        {known && <small>
+          {prediction.matchedUserName}{prediction.matchedEmployeeId ? ` · ${prediction.matchedEmployeeId}` : ''}
+          {Number.isFinite(prediction.faceDistance) ? ` · Distance ${prediction.faceDistance.toFixed(3)}` : ''}
+          {Number.isFinite(prediction.confidencePercent) ? ` · ${prediction.confidencePercent}% match confidence` : ''}
+        </small>}
+      </div>
+      {known && Number.isFinite(prediction.confidencePercent) && <span className="attendance-identity-confidence">{prediction.confidencePercent}%</span>}
+    </div>
+  );
 }
 
 function StatusBadge({ status }) {

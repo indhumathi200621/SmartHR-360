@@ -1,4 +1,4 @@
-import { Activity, CalendarCheck, Clock3, LogIn, LogOut, Timer, Umbrella } from 'lucide-react';
+import { Activity, CalendarCheck, Clock3, Fingerprint, LogIn, LogOut, Timer, Umbrella } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
@@ -11,6 +11,8 @@ function time(value) {
 
 export default function EmployeeDashboard() {
   const [data, setData] = useState(null);
+  const [faceEnrolled, setFaceEnrolled] = useState(null);
+  const [faceStatusError, setFaceStatusError] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -18,6 +20,14 @@ export default function EmployeeDashboard() {
     api.get('/dashboard/employee')
       .then(({ data: result }) => { if (active) setData(result); })
       .catch((requestError) => { if (active) setError(requestError.response?.data?.error || 'Unable to load your dashboard.'); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.get('/attendance/face/status')
+      .then(({ data: status }) => { if (active) setFaceEnrolled(status.isEnrolled); })
+      .catch(() => { if (active) setFaceStatusError('Unable to verify face enrollment status. Visit Attendance before checking in or out.'); });
     return () => { active = false; };
   }, []);
 
@@ -36,6 +46,11 @@ export default function EmployeeDashboard() {
   return (
     <div className="dashboard-page-content">
       <PageHeading eyebrow="SMART HR 360 / MY WORKSPACE" title="Your workday, in focus" description="A personal snapshot of attendance, shifts, and time off." action={<span className="live-date-pill"><span /> Personal overview</span>} />
+      {(faceEnrolled === false || faceStatusError) && <div className="attendance-enrollment-required dashboard-face-enrollment-required" role="alert">
+        <Fingerprint size={19} />
+        <div><strong>{faceStatusError ? 'Face enrollment status unavailable' : 'Face enrollment required before attendance'}</strong><span>{faceStatusError || 'Complete face enrollment before your next check-in or check-out.'}</span></div>
+        <Link className="inline-link" to="/attendance">{faceStatusError ? 'Check status' : 'Enroll now'} <span>→</span></Link>
+      </div>}
       <div className="bento-grid employee-bento">
         <Panel title="Today’s attendance" subtitle="Check-in, check-out, and shift details" className="panel-shift-card">
           <div className="shift-time-grid">

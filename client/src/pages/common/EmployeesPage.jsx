@@ -1,8 +1,9 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Building2, Check, ChevronDown, Mail, Pencil, Plus, Search, ShieldCheck, Users, UserRound, X,
+  AlertCircle, Building2, Camera, Check, CheckCircle2, ChevronDown, Fingerprint, Mail, Pencil, Plus, Search, ShieldCheck, Users, UserRound, X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as faceapi from '@vladmandic/face-api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useAuth from '../../context/useAuth';
 import api from '../../lib/api';
 import { DashboardError, PageHeading } from '../../components/DashboardUi';
@@ -19,6 +20,21 @@ const emptyEmployee = {
   departmentId: '',
   teamId: '',
 };
+const FACE_MODEL_PATH = '/models';
+
+function captureFaceSnapshot(video) {
+  if (!video?.videoWidth || !video.videoHeight) {
+    throw new Error('Wait for the camera preview before capturing a face.');
+  }
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 960 / video.videoWidth);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Unable to capture an image from the camera.');
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.78);
+}
 
 function fullName(person) {
   return `${person.firstName} ${person.lastName}`;
@@ -52,6 +68,182 @@ function Modal({ title, description, onClose, children, wide = false }) {
   );
 }
 
+function FaceEnrollmentCapture({ onChange }) {
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const descriptorRef = useRef(null);
+  const detectedFacesRef = useRef(0);
+  const [modelsReady, setModelsReady] = useState(false);
+  const [modelsError, setModelsError] = useState('');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [consentGiven, setConsentGiven] = useState(false);
+  const [faceCount, setFaceCount] = useState(0);
+  const [captured, setCaptured] = useState(false);
+  const [message, setMessage] = useState('Start the camera to capture the employee face.');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(FACE_MODEL_PATH),
+      faceapi.nets.faceLandmark68Net.loadFromUri(FACE_MODEL_PATH),
+      faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_PATH),
+    ])
+      .then(() => { if (active) setModelsReady(true); })
+      .catch((loadError) => {
+        if (active) setModelsError(`Face models could not be loaded. ${loadError.message || ''}`);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => () => {
+    if (streamRef.current) streamRef.current.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  useEffect(() => {
+    if (!cameraReady || !modelsReady) return undefined;
+    let active = true;
+    let detecting = false;
+    async function detectFaces() {
+      const video = videoRef.current;
+      if (!active || detecting || !video || video.readyState < 2 || video.videoWidth <= 0) return;
+      detecting = true;
+      try {
+        const detections = await faceapi
+          .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }))
+          .withFaceLandmarks()
+          .withFaceDescriptors();
+        if (!active) return;
+        const faceCountNow = detections.length;
+        detectedFacesRef.current = faceCountNow;
+        setFaceCount(faceCountNow);
+        descriptorRef.current = faceCountNow === 1 ? Array.from(detections[0].descriptor) : null;
+        if (faceCountNow === 0) setMessage('No face detected — center the employee face in good light.');
+        else if (faceCountNow > 1) setMessage('Multiple faces detected — ensure only the employee is in view.');
+        else setMessage(captured ? 'Face captured and ready to save.' : 'Face detected • Ready to capture.');
+      } catch (detectionError) {
+        if (active) {
+          descriptorRef.current = null;
+          detectedFacesRef.current = 0;
+          setFaceCount(0);
+          setMessage(detectionError.message || 'Face detection failed. Restart the camera and try again.');
+        }
+      } finally {
+        detecting = false;
+      }
+    }
+    const timer = window.setInterval(detectFaces, 400);
+    detectFaces();
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [cameraReady, modelsReady, captured]);
+
+  async function startCamera() {
+    setError('');
+    setMessage('Starting camera...');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Camera access is not available in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (!videoRef.current) throw new Error('Camera preview is unavailable.');
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      setCameraReady(true);
+      setMessage('Starting camera...');
+    } catch (cameraError) {
+      if (streamRef.current) streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      setCameraReady(false);
+      setError(cameraError.name === 'NotAllowedError'
+        ? 'Camera permission was denied. Allow camera access and retry.'
+        : cameraError.message || 'Unable to start the camera.');
+    }
+  }
+
+  function stopCamera() {
+    if (streamRef.current) streamRef.current.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    descriptorRef.current = null;
+    detectedFacesRef.current = 0;
+    setCameraReady(false);
+    setFaceCount(0);
+    setCaptured(false);
+    onChange(null);
+    setMessage('Camera stopped.');
+  }
+
+  function updateConsent(event) {
+    const allowed = event.target.checked;
+    setConsentGiven(allowed);
+    setCaptured(false);
+    onChange(null);
+  }
+
+  function captureFace() {
+    setError('');
+    if (!consentGiven) {
+      setError('Biometric consent is required before capturing the employee face.');
+      return;
+    }
+    if (detectedFacesRef.current !== 1 || !descriptorRef.current || descriptorRef.current.length !== 128) {
+      setError(detectedFacesRef.current > 1
+        ? 'Only one face can be in view at a time.'
+        : 'A single clear face must be detected before capture.');
+      return;
+    }
+    try {
+      const enrollment = {
+        consentGiven: true,
+        descriptor: descriptorRef.current,
+        snapshot: captureFaceSnapshot(videoRef.current),
+      };
+      setCaptured(true);
+      onChange(enrollment);
+      setMessage('Face captured and ready to save.');
+    } catch (captureError) {
+      setError(captureError.message);
+    }
+  }
+
+  return (
+    <div className="employee-face-capture">
+      <div className="employee-face-preview">
+        <video ref={videoRef} autoPlay muted playsInline aria-label="Live employee face enrollment camera" />
+        {!cameraReady && <div><Camera size={21} /><span>Employee face camera</span></div>}
+      </div>
+      <div className="employee-face-controls">
+        <p className={`employee-face-message${faceCount === 1 ? ' ready' : faceCount > 1 || error || modelsError ? ' error' : ''}`} role={error || modelsError ? 'alert' : 'status'}>
+          {modelsError || error || (cameraReady && faceCount === 1 ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />)}
+          <span>{modelsError || error || message}</span>
+        </p>
+        {cameraReady && <small>{faceCount === 1 ? 'One face detected' : faceCount > 1 ? `${faceCount} faces detected` : 'No face detected'}</small>}
+        <label className="employee-face-consent">
+          <input type="checkbox" checked={consentGiven} onChange={updateConsent} />
+          <span>I have the employee’s consent to securely enroll their face for attendance verification.</span>
+        </label>
+        <div className="employee-face-buttons">
+          <button className="secondary-button" type="button" onClick={cameraReady ? stopCamera : startCamera} disabled={!modelsReady}>
+            <Camera size={14} />{modelsReady ? cameraReady ? 'Stop camera' : 'Start camera' : 'Loading face models…'}
+          </button>
+          <button className="primary-button" type="button" onClick={captureFace} disabled={!cameraReady || faceCount !== 1 || !consentGiven}>
+            <Fingerprint size={14} />{captured ? 'Capture again' : 'Capture face'}
+          </button>
+        </div>
+        {captured && <span className="employee-face-captured"><CheckCircle2 size={14} />Consent recorded; face template is ready to save.</span>}
+      </div>
+    </div>
+  );
+}
+
 export default function EmployeesPage() {
   const { user } = useAuth();
   const isHr = user.role === 'HR_MANAGER';
@@ -68,6 +260,13 @@ export default function EmployeesPage() {
   const [teamForm, setTeamForm] = useState({ name: '', leaderId: '', departmentId: '', memberIds: [] });
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [employeeStep, setEmployeeStep] = useState(1);
+  const [faceEnrollment, setFaceEnrollment] = useState(null);
+  const [pendingCreatedEmployee, setPendingCreatedEmployee] = useState(null);
+  const [faceTarget, setFaceTarget] = useState(null);
+  const [faceModalEnrollment, setFaceModalEnrollment] = useState(null);
+  const [faceModalError, setFaceModalError] = useState('');
+  const [removingFace, setRemovingFace] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -122,6 +321,9 @@ export default function EmployeesPage() {
     setEmployeeForm(emptyEmployee);
     setEditingId(null);
     setFormError('');
+    setEmployeeStep(1);
+    setFaceEnrollment(null);
+    setPendingCreatedEmployee(null);
     setModal('employee');
   }
 
@@ -135,18 +337,31 @@ export default function EmployeesPage() {
     });
     setEditingId(person.id);
     setFormError('');
+    setEmployeeStep(1);
     setModal('employee');
+  }
+
+  function openFaceEnrollment(person) {
+    setFaceTarget(person);
+    setFaceModalEnrollment(null);
+    setFaceModalError('');
+    setModal('face');
   }
 
   async function submitEmployee(event) {
     event.preventDefault();
     setFormError('');
+    if (!editingId && employeeStep === 1 && !pendingCreatedEmployee) {
+      setEmployeeStep(2);
+      return;
+    }
     setSaving(true);
     const payload = {
       ...employeeForm,
       departmentId: employeeForm.departmentId || null,
       teamId: employeeForm.teamId || null,
     };
+    let createdEmployee = pendingCreatedEmployee;
     try {
       if (editingId) {
         await api.patch(`/employees/${editingId}`, {
@@ -156,15 +371,65 @@ export default function EmployeesPage() {
           teamId: payload.teamId,
         });
       } else {
-        const { password, ...details } = payload;
-        await api.post('/employees', { ...details, ...(password ? { password } : {}) });
+        if (!createdEmployee) {
+          const { password, ...details } = payload;
+          const { data } = await api.post('/employees', { ...details, ...(password ? { password } : {}) });
+          createdEmployee = data;
+          setPendingCreatedEmployee(createdEmployee);
+        }
+        if (faceEnrollment) {
+          await api.post(`/attendance/face/enroll-for-user/${createdEmployee.id}`, faceEnrollment);
+        }
       }
       setModal('');
       await loadData();
     } catch (requestError) {
-      setFormError(requestError.response?.data?.error || 'Unable to save employee details.');
+      const message = requestError.response?.data?.error || 'Unable to save employee details.';
+      setFormError(createdEmployee
+        ? `Employee created; face enrollment was not saved. ${message} Retry enrollment or close this dialog and re-enroll from the employee card.`
+        : message);
+      if (createdEmployee) await loadData();
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveFaceForTarget() {
+    if (!faceTarget || !faceModalEnrollment) return;
+    setRemovingFace(false);
+    setSaving(true);
+    setFaceModalError('');
+    try {
+      await api.post(`/attendance/face/enroll-for-user/${faceTarget.id}`, faceModalEnrollment);
+      setEmployees((current) => current.map((person) => person.id === faceTarget.id
+        ? { ...person, faceEnrolled: true }
+        : person));
+      setFaceTarget((current) => current ? { ...current, faceEnrolled: true } : current);
+      setModal('');
+    } catch (requestError) {
+      setFaceModalError(requestError.response?.data?.error || 'Unable to save face enrollment.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeFaceForTarget() {
+    if (!faceTarget) return;
+    setRemovingFace(true);
+    setSaving(true);
+    setFaceModalError('');
+    try {
+      await api.delete('/attendance/face', { data: { userId: faceTarget.id } });
+      setEmployees((current) => current.map((person) => person.id === faceTarget.id
+        ? { ...person, faceEnrolled: false }
+        : person));
+      setFaceTarget((current) => current ? { ...current, faceEnrolled: false } : current);
+      setFaceModalEnrollment(null);
+    } catch (requestError) {
+      setFaceModalError(requestError.response?.data?.error || 'Unable to reset face enrollment.');
+    } finally {
+      setSaving(false);
+      setRemovingFace(false);
     }
   }
 
@@ -236,12 +501,12 @@ export default function EmployeesPage() {
             <div className="employee-directory-grid">
               {visibleEmployees.map((person, index) => (
                 <motion.article className={`employee-card${person.isActive ? '' : ' inactive'}`} key={person.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28, delay: Math.min(index * 0.035, 0.3) }}>
-                  <div className="employee-card-top"><span className="employee-avatar">{person.firstName?.[0]}{person.lastName?.[0]}</span><span className={`employee-state${person.isActive ? ' active' : ''}`}><i />{person.isActive ? 'Active' : 'Inactive'}</span></div>
+                  <div className="employee-card-top"><span className="employee-avatar">{person.firstName?.[0]}{person.lastName?.[0]}</span><div className="employee-card-badges"><span className={`employee-state${person.isActive ? ' active' : ''}`}><i />{person.isActive ? 'Active' : 'Inactive'}</span><span className={`employee-face-state${person.faceEnrolled ? ' enrolled' : ''}`}>{person.faceEnrolled ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}{person.faceEnrolled ? 'Face Enrolled' : 'Face Pending'}</span></div></div>
                   <div className="employee-identity"><h2>{fullName(person)}</h2><span>{person.designation || roleName(person.role)}</span></div>
                   <div className="employee-card-meta"><span><UserRound size={14} />{person.employeeId}</span><span><Mail size={14} />{person.email}</span></div>
                   <div className="employee-assignment-row"><span><Building2 size={14} />{person.department?.name || 'No department'}</span><span><Users size={14} />{person.team?.name || 'No team'}</span></div>
                   {person.leaveBalances?.length > 0 && <div className="employee-leave-summary"><strong>Leave balance</strong><span>{person.leaveBalances.map((balance) => `${balance.leaveType.code} ${Math.max(0, balance.allocatedDays - balance.usedDays)}`).join(' · ')}</span></div>}
-                  {isHr && <div className="employee-card-actions"><span className={`employee-role-tag role-${person.role.toLowerCase()}`}>{roleName(person.role)}</span><button className="employee-icon-button" type="button" onClick={() => openEditEmployee(person)} aria-label={`Edit ${fullName(person)}`} title="Edit employee"><Pencil size={15} /></button><button className={`employee-toggle${person.isActive ? ' active' : ''}`} type="button" onClick={() => toggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button></div>}
+                  {isHr && <div className="employee-card-actions"><span className={`employee-role-tag role-${person.role.toLowerCase()}`}>{roleName(person.role)}</span><button className="employee-icon-button" type="button" onClick={() => openEditEmployee(person)} aria-label={`Edit ${fullName(person)}`} title="Edit employee"><Pencil size={15} /></button><button className={`employee-toggle${person.isActive ? ' active' : ''}`} type="button" onClick={() => toggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button><button className="employee-face-action" type="button" onClick={() => openFaceEnrollment(person)}><Fingerprint size={13} />Reset / Re-enroll Face</button></div>}
                 </motion.article>
               ))}
             </div>
@@ -252,11 +517,29 @@ export default function EmployeesPage() {
       <AnimatePresence>
         {modal === 'employee' && <Modal title={editingId ? 'Edit employee' : 'Add employee'} description={editingId ? 'Update role, department, designation, and team assignment.' : 'Create a new account and assign it to a department or team.'} onClose={() => setModal('')}>
           <form className="employee-form" onSubmit={submitEmployee}>
-            {!editingId && <div className="employee-form-grid"><label>Employee ID<input required value={employeeForm.employeeId} onChange={(event) => setEmployeeForm({ ...employeeForm, employeeId: event.target.value })} /></label><label>Work email<input type="email" required value={employeeForm.email} onChange={(event) => setEmployeeForm({ ...employeeForm, email: event.target.value })} /></label><label>First name<input required value={employeeForm.firstName} onChange={(event) => setEmployeeForm({ ...employeeForm, firstName: event.target.value })} /></label><label>Last name<input required value={employeeForm.lastName} onChange={(event) => setEmployeeForm({ ...employeeForm, lastName: event.target.value })} /></label><label>Phone<input value={employeeForm.phone} onChange={(event) => setEmployeeForm({ ...employeeForm, phone: event.target.value })} /></label><label>Password <small>(optional; default: Welcome@123)</small><input type="password" minLength={8} value={employeeForm.password} onChange={(event) => setEmployeeForm({ ...employeeForm, password: event.target.value })} /></label></div>}
-            <div className="employee-form-grid"><label>Role<select value={employeeForm.role} onChange={(event) => setEmployeeForm({ ...employeeForm, role: event.target.value })}><option value="EMPLOYEE">Employee</option><option value="TEAM_LEADER">Team Leader</option><option value="HR_MANAGER">HR Manager</option></select></label><label>Designation<input value={employeeForm.designation} onChange={(event) => setEmployeeForm({ ...employeeForm, designation: event.target.value })} /></label><label>Department<select value={employeeForm.departmentId} onChange={(event) => setEmployeeForm({ ...employeeForm, departmentId: event.target.value })}><option value="">No department</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label><label>Team<select value={employeeForm.teamId} onChange={(event) => setEmployeeForm({ ...employeeForm, teamId: event.target.value })}><option value="">No team</option>{teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label></div>
+            {!editingId && <div className="employee-wizard-progress"><span className={employeeStep === 1 ? 'current' : 'complete'}>1. Employee details</span><span className={employeeStep === 2 ? 'current' : ''}>2. Face enrollment</span></div>}
+            {(!editingId && employeeStep === 1) || editingId ? <>
+              {!editingId && <div className="employee-form-grid"><label>Employee ID<input required value={employeeForm.employeeId} onChange={(event) => setEmployeeForm({ ...employeeForm, employeeId: event.target.value })} /></label><label>Work email<input type="email" required value={employeeForm.email} onChange={(event) => setEmployeeForm({ ...employeeForm, email: event.target.value })} /></label><label>First name<input required value={employeeForm.firstName} onChange={(event) => setEmployeeForm({ ...employeeForm, firstName: event.target.value })} /></label><label>Last name<input required value={employeeForm.lastName} onChange={(event) => setEmployeeForm({ ...employeeForm, lastName: event.target.value })} /></label><label>Phone<input value={employeeForm.phone} onChange={(event) => setEmployeeForm({ ...employeeForm, phone: event.target.value })} /></label><label>Password <small>(optional; default: Welcome@123)</small><input type="password" minLength={8} value={employeeForm.password} onChange={(event) => setEmployeeForm({ ...employeeForm, password: event.target.value })} /></label></div>}
+              <div className="employee-form-grid"><label>Role<select value={employeeForm.role} onChange={(event) => setEmployeeForm({ ...employeeForm, role: event.target.value })}><option value="EMPLOYEE">Employee</option><option value="TEAM_LEADER">Team Leader</option><option value="HR_MANAGER">HR Manager</option></select></label><label>Designation<input value={employeeForm.designation} onChange={(event) => setEmployeeForm({ ...employeeForm, designation: event.target.value })} /></label><label>Department<select value={employeeForm.departmentId} onChange={(event) => setEmployeeForm({ ...employeeForm, departmentId: event.target.value })}><option value="">No department</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label><label>Team<select value={employeeForm.teamId} onChange={(event) => setEmployeeForm({ ...employeeForm, teamId: event.target.value })}><option value="">No team</option>{teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label></div>
+            </> : <>
+              <div className="employee-face-step-heading"><Fingerprint size={19} /><div><h3>Capture &amp; Enroll Face</h3><p>Optional now — required before attendance. The face template is encrypted and the captured image is stored privately.</p></div></div>
+              <FaceEnrollmentCapture onChange={setFaceEnrollment} />
+            </>}
             {formError && <p className="form-feedback error" role="alert">{formError}</p>}
-            <div className="employee-modal-actions"><button className="secondary-button" type="button" onClick={() => setModal('')}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save changes' : 'Create employee'}</button></div>
+            <div className="employee-modal-actions">
+              <button className="secondary-button" type="button" onClick={() => employeeStep === 2 && !editingId ? setEmployeeStep(1) : setModal('')}>{employeeStep === 2 && !editingId ? 'Back' : 'Cancel'}</button>
+              <button className="primary-button" type="submit" disabled={saving || (!editingId && employeeStep === 2 && !faceEnrollment && Boolean(pendingCreatedEmployee))}>{saving ? 'Saving…' : editingId ? 'Save changes' : employeeStep === 1 ? 'Continue to face enrollment' : faceEnrollment ? 'Create employee & enroll face' : 'Skip face & create employee'}</button>
+            </div>
           </form>
+        </Modal>}
+        {modal === 'face' && faceTarget && <Modal title={`Face enrollment · ${fullName(faceTarget)}`} description="Capture a new face template or remove the current enrollment. Face enrollment is required before attendance." onClose={() => setModal('')} wide>
+          <FaceEnrollmentCapture key={`${faceTarget.id}-${faceTarget.faceEnrolled}`} onChange={setFaceModalEnrollment} />
+          {faceModalError && <p className="form-feedback error" role="alert">{faceModalError}</p>}
+          <div className="employee-modal-actions">
+            {faceTarget.faceEnrolled && <button className="secondary-button employee-reset-face-button" type="button" onClick={removeFaceForTarget} disabled={saving}>{removingFace ? 'Resetting…' : 'Reset enrollment'}</button>}
+            <button className="secondary-button" type="button" onClick={() => setModal('')}>Cancel</button>
+            <button className="primary-button" type="button" onClick={saveFaceForTarget} disabled={saving || !faceModalEnrollment}>{saving ? 'Saving…' : 'Save face enrollment'}</button>
+          </div>
         </Modal>}
         {modal === 'teams' && <Modal title="Manage teams" description="Create a team, choose its team leader, and assign employee members." onClose={() => setModal('')} wide>
           <div className="teams-modal-content">

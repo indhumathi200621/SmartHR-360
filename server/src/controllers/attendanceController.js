@@ -90,15 +90,33 @@ const getFaceStatus = asyncHandler(async (req, res) => {
   });
 });
 
-const enrollFace = asyncHandler(async (req, res) => {
-  const { consentGiven, descriptor, snapshot } = req.body || {};
-  if (consentGiven !== true) return validationError(res, 'Biometric consent is required before face enrollment');
-  if (!isFaceDescriptor(descriptor)) return validationError(res, 'A valid 128-value face descriptor is required');
+async function saveFaceEnrollment(req, targetUserId, { consentGiven, descriptor, snapshot }) {
+  if (consentGiven !== true) {
+    const error = new Error('Biometric consent is required before face enrollment');
+    error.status = 400;
+    throw error;
+  }
+  if (!isFaceDescriptor(descriptor)) {
+    const error = new Error('A valid 128-value face descriptor is required');
+    error.status = 400;
+    throw error;
+  }
   try {
     parseSnapshotDataUrl(snapshot);
   } catch (error) {
     console.error('[attendanceController.enrollFace] Invalid enrollment snapshot', error);
-    return validationError(res, error.message);
+    error.status = 400;
+    throw error;
+  }
+
+  const targetUser = await prisma.user.findUnique({
+    where: { id: targetUserId },
+    select: { id: true, isActive: true },
+  });
+  if (!targetUser || !targetUser.isActive) {
+    const error = new Error('The employee account is unavailable for face enrollment');
+    error.status = 404;
+    throw error;
   }
 
   const encryptedDescriptor = encryptDescriptor(descriptor);
@@ -108,13 +126,13 @@ const enrollFace = asyncHandler(async (req, res) => {
   try {
     enrollment = await prisma.$transaction(async (tx) => {
       const current = await tx.faceEnrollment.findUnique({
-        where: { userId: req.user.id },
+        where: { userId: targetUserId },
         select: { referenceImagePath: true },
       });
       priorSnapshotPath = current ? current.referenceImagePath : null;
       const consentAt = new Date();
       const saved = await tx.faceEnrollment.upsert({
-        where: { userId: req.user.id },
+        where: { userId: targetUserId },
         update: {
           consentGiven: true,
           consentAt,
@@ -123,7 +141,7 @@ const enrollFace = asyncHandler(async (req, res) => {
           isActive: true,
         },
         create: {
-          userId: req.user.id,
+          userId: targetUserId,
           consentGiven: true,
           consentAt,
           encryptedDescriptor,
@@ -135,11 +153,11 @@ const enrollFace = asyncHandler(async (req, res) => {
       await tx.auditLog.create({
         data: {
           actorId: req.user.id,
-          action: 'ENROLL_FACE',
+          action: targetUserId === req.user.id ? 'ENROLL_FACE' : 'ENROLL_FACE_FOR_USER',
           entityType: 'FaceEnrollment',
           entityId: saved.id,
           ipAddress: req.ip,
-          metadata: { consentGiven: true },
+          metadata: { consentGiven: true, userId: targetUserId },
         },
       });
       return saved;
@@ -152,7 +170,23 @@ const enrollFace = asyncHandler(async (req, res) => {
   if (priorSnapshotPath && priorSnapshotPath !== snapshotPath) {
     await deleteFaceSnapshot(priorSnapshotPath);
   }
+  return enrollment;
+}
+
+const enrollFace = asyncHandler(async (req, res) => {
+  const enrollment = await saveFaceEnrollment(req, req.user.id, req.body || {});
   return res.status(201).json({ isEnrolled: enrollment.isActive, consentGiven: enrollment.consentGiven, consentAt: enrollment.consentAt });
+});
+
+const enrollFaceForUser = asyncHandler(async (req, res) => {
+  if (!validUuid(req.params.userId)) return validationError(res, 'A valid user ID is required');
+  const enrollment = await saveFaceEnrollment(req, req.params.userId, req.body || {});
+  return res.status(201).json({
+    userId: req.params.userId,
+    isEnrolled: enrollment.isActive,
+    consentGiven: enrollment.consentGiven,
+    consentAt: enrollment.consentAt,
+  });
 });
 
 const deleteFace = asyncHandler(async (req, res) => {
@@ -240,18 +274,38 @@ async function recordVerification(req, action, res) {
     addFailure(failures, `Outside the ${office.geofenceRadiusMeters}m office geofence`);
   }
 
-  const enrollment = await prisma.faceEnrollment.findUnique({
-    where: { userId: req.user.id },
-    select: { id: true, encryptedDescriptor: true, isActive: true },
+  const identity = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: {
+      firstName: true,
+      lastName: true,
+      employeeId: true,
+      faceEnrollment: {
+        select: { id: true, encryptedDescriptor: true, isActive: true },
+      },
+    },
   });
+  const enrollment = identity?.faceEnrollment;
+  const matchedUserName = identity ? `${identity.firstName} ${identity.lastName}` : 'Unknown employee';
+  const matchedEmployeeId = identity?.employeeId || req.user.employeeId || null;
   let faceMatchScore = null;
   let facePassed = false;
   let faceVerificationError = null;
+  const faceCount = Number.isInteger(body.faceCount) ? body.faceCount : null;
+  const invalidFaceCount = faceCount !== null && faceCount !== 1;
+  if (faceCount === 0) {
+    addFailure(failures, 'No face detected by the camera');
+  } else if (faceCount !== null && faceCount > 1) {
+    addFailure(failures, 'Multiple faces detected. Ensure only the employee is in view');
+  } else if (invalidFaceCount) {
+    addFailure(failures, 'The detected face count is invalid');
+  }
   if (!enrollment || !enrollment.isActive) {
     addFailure(failures, 'Complete face enrollment before checking attendance');
-  } else if (!isFaceDescriptor(liveDescriptor)) {
+  }
+  if (enrollment?.isActive && !invalidFaceCount && !isFaceDescriptor(liveDescriptor)) {
     addFailure(failures, 'A valid live 128-value face descriptor is required');
-  } else {
+  } else if (enrollment?.isActive && !invalidFaceCount && isFaceDescriptor(liveDescriptor)) {
     try {
       const enrolledDescriptor = decryptDescriptor(enrollment.encryptedDescriptor);
       faceMatchScore = faceDistance(enrolledDescriptor, liveDescriptor);
@@ -268,6 +322,7 @@ async function recordVerification(req, action, res) {
   facePassed = Boolean(
     enrollment &&
     enrollment.isActive &&
+    (faceCount === null || faceCount === 1) &&
     isFaceDescriptor(liveDescriptor) &&
     faceMatchScore !== null &&
     faceMatchScore <= FACE_MATCH_THRESHOLD &&
@@ -396,10 +451,33 @@ async function recordVerification(req, action, res) {
 
   if (snapshotError) throw snapshotError;
   if (faceVerificationError) throw faceVerificationError;
+  const roundedFaceDistance = faceMatchScore === null ? null : Number(faceMatchScore.toFixed(3));
+  const confidencePercent = faceMatchScore === null
+    ? 0
+    : Math.round(Math.max(0, Math.min(100, (1 - faceMatchScore) * 100)));
+  const predictionMessage = facePassed
+    ? `Identity Verified: ${matchedUserName} (${matchedEmployeeId}) • ${confidencePercent}% Match`
+    : faceCount === 0
+      ? 'No face detected — center your face in good light'
+      : faceCount !== null && faceCount > 1
+        ? 'Multiple faces detected — ensure only the employee is in view'
+        : faceMatchScore !== null && faceMatchScore > FACE_MATCH_THRESHOLD
+          ? `Face Mismatch — Live face does not match ${matchedUserName} (${matchedEmployeeId})`
+          : `Identity Not Verified: ${matchedUserName} (${matchedEmployeeId})`;
+  const identityPrediction = {
+    matchedUserName,
+    matchedEmployeeId,
+    faceDistance: roundedFaceDistance,
+    confidencePercent,
+    facePassed,
+    predictionMessage,
+  };
+  const verification = { ...result.verification, ...identityPrediction };
   return res.status(result.overallPassed ? 200 : 400).json({
     attendance: result.attendance,
-    verification: result.verification,
-    error: result.overallPassed ? undefined : result.verification.failureReason,
+    verification,
+    ...identityPrediction,
+    error: result.overallPassed ? undefined : verification.failureReason,
   });
 }
 
@@ -521,6 +599,7 @@ module.exports = {
   checkOut,
   deleteFace,
   enrollFace,
+  enrollFaceForUser,
   getCompanyAttendance,
   getFaceStatus,
   getMyAttendance,

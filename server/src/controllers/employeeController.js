@@ -17,6 +17,7 @@ const employeeSelect = {
   departmentId: true,
   joinedAt: true,
   department: { select: { id: true, name: true } },
+  faceEnrollment: { select: { isActive: true } },
   teamMembership: {
     select: {
       team: { select: { id: true, name: true } },
@@ -66,9 +67,10 @@ async function validateDepartmentAndTeam(tx, departmentId, teamId) {
 }
 
 function formatEmployee(user) {
-  const { teamMembership, ...employee } = user;
+  const { teamMembership, faceEnrollment, ...employee } = user;
   return {
     ...employee,
+    faceEnrolled: Boolean(faceEnrollment?.isActive),
     team: teamMembership ? teamMembership.team : null,
     leaveBalances: user.leaveBalances.map((balance) => ({
       ...balance,
