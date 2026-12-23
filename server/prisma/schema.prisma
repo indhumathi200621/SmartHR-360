@@ -67,6 +67,11 @@ enum NotificationType {
   SYSTEM
 }
 
+enum HolidayType {
+  GOVT
+  COMPANY
+}
+
 model User {
   id                   String                 @id @default(uuid()) @db.Uuid
   employeeId           String                 @unique @db.VarChar(50)
@@ -301,6 +306,7 @@ model Holiday {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @db.VarChar(120)
   date        DateTime @db.Date
+  type        HolidayType @default(COMPANY)
   description String?
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())

@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const { asyncHandler } = require('../utils/asyncHandler');
 const prisma = require('../config/prisma');
+const { deleteFaceSnapshot } = require('../utils/snapshotUtils');
 
 const currentYear = () => Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(new Date()));
 
@@ -263,6 +264,66 @@ const updateEmployee = asyncHandler(async (req, res) => {
   return res.json(formatEmployee(updated));
 });
 
+const deleteEmployee = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  if (!isUuid(id)) return badRequest(res, 'Employee ID is invalid');
+  if (id === req.user.id) return badRequest(res, 'You cannot delete your own account');
+
+  const snapshotPaths = await prisma.$transaction(async (tx) => {
+    const employee = await tx.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        employeeId: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        faceEnrollment: { select: { referenceImagePath: true } },
+        attendance: {
+          select: {
+            verifications: { select: { photoPath: true } },
+          },
+        },
+      },
+    });
+    if (!employee) {
+      const error = new Error('Employee not found');
+      error.status = 404;
+      throw error;
+    }
+
+    const paths = [
+      employee.faceEnrollment?.referenceImagePath,
+      ...employee.attendance.flatMap(({ verifications }) => verifications.map(({ photoPath }) => photoPath)),
+    ].filter(Boolean);
+
+    await tx.leaveApproval.deleteMany({ where: { actorId: id } });
+    await tx.team.deleteMany({ where: { leaderId: id } });
+    await tx.user.delete({ where: { id } });
+    await tx.auditLog.create({
+      data: {
+        actorId: req.user.id,
+        action: 'DELETE_EMPLOYEE',
+        entityType: 'User',
+        entityId: id,
+        ipAddress: req.ip,
+        metadata: {
+          employeeId: employee.employeeId,
+          email: employee.email,
+          firstName: employee.firstName,
+          lastName: employee.lastName,
+          role: employee.role,
+        },
+      },
+    });
+    return paths;
+  });
+
+  await Promise.all([...new Set(snapshotPaths)].map(deleteFaceSnapshot));
+  return res.json({ message: 'Employee deleted successfully' });
+});
+
 const getTeams = asyncHandler(async (req, res) => {
   const where = { isActive: true };
   if (req.user.role === 'TEAM_LEADER') where.leaderId = req.user.id;
@@ -385,6 +446,7 @@ module.exports = {
   getEmployees,
   createEmployee,
   updateEmployee,
+  deleteEmployee,
   getTeams,
   createTeam,
   getDepartments,

@@ -1,16 +1,22 @@
-import { CalendarDays, CheckCircle2, KeyRound, LogOut, MapPin, Moon, Save, ShieldCheck, Sun, UserRound, LocateFixed } from 'lucide-react';
+import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, KeyRound, LogOut, MapPin, Moon, Save, ShieldCheck, Sun, UserRound, LocateFixed, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import useTheme from '../../context/useTheme';
 import useAuth from '../../context/useAuth';
 import api from '../../lib/api';
 import { DashboardError, PageHeading } from '../../components/DashboardUi';
+import MonthlyCalendarGrid, { toDateKey } from '../../components/MonthlyCalendarGrid';
 
 const settingsTabs = [
   { id: 'profile', label: 'Profile', icon: UserRound },
   { id: 'security', label: 'Security', icon: KeyRound },
   { id: 'holidays', label: 'Holiday Calendar', icon: CalendarDays },
 ];
+
+async function fetchHolidays() {
+  const { data } = await api.get('/admin/holidays');
+  return data;
+}
 
 export default function SettingsPage() {
   const { user, logout } = useAuth();
@@ -32,6 +38,13 @@ export default function SettingsPage() {
   const [holidays, setHolidays] = useState([]);
   const [holidayError, setHolidayError] = useState('');
   const [holidaysLoading, setHolidaysLoading] = useState(true);
+  const [holidayForm, setHolidayForm] = useState({ name: '', date: '', type: 'COMPANY' });
+  const [holidayBusy, setHolidayBusy] = useState(false);
+  const [holidayMessage, setHolidayMessage] = useState({ type: '', text: '' });
+  const [monthDate, setMonthDate] = useState(() => {
+    const today = new Date();
+    return new Date(today.getFullYear(), today.getMonth(), 1);
+  });
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
 
@@ -55,8 +68,8 @@ export default function SettingsPage() {
   useEffect(() => {
     if (currentTab !== 'holidays') return undefined;
     let active = true;
-    api.get('/admin/holidays')
-      .then(({ data }) => {
+    fetchHolidays()
+      .then((data) => {
         if (!active) return;
         setHolidayError('');
         setHolidays(data);
@@ -65,6 +78,56 @@ export default function SettingsPage() {
       .finally(() => { if (active) setHolidaysLoading(false); });
     return () => { active = false; };
   }, [currentTab]);
+
+  async function reloadHolidays() {
+    const data = await fetchHolidays();
+    setHolidays(data);
+  }
+
+  async function createHoliday(event) {
+    event.preventDefault();
+    setHolidayBusy(true);
+    setHolidayMessage({ type: '', text: '' });
+    try {
+      await api.post('/admin/holidays', holidayForm);
+      await reloadHolidays();
+      setHolidayForm({ name: '', date: '', type: 'COMPANY' });
+      setHolidayMessage({ type: 'success', text: 'Holiday added to the calendar.' });
+    } catch (error) {
+      setHolidayMessage({ type: 'error', text: error.response?.data?.error || 'Unable to add this holiday.' });
+    } finally {
+      setHolidayBusy(false);
+    }
+  }
+
+  async function removeHoliday(holiday) {
+    if (!window.confirm(`Remove ${holiday.name} from the holiday calendar?`)) return;
+    setHolidayBusy(true);
+    setHolidayMessage({ type: '', text: '' });
+    try {
+      await api.delete(`/admin/holidays/${holiday.id}`);
+      await reloadHolidays();
+      setHolidayMessage({ type: 'success', text: 'Holiday removed from the calendar.' });
+    } catch (error) {
+      setHolidayMessage({ type: 'error', text: error.response?.data?.error || 'Unable to remove this holiday.' });
+    } finally {
+      setHolidayBusy(false);
+    }
+  }
+
+  async function loadTnHolidays() {
+    setHolidayBusy(true);
+    setHolidayMessage({ type: '', text: '' });
+    try {
+      const { data } = await api.post('/admin/holidays/seed-tn');
+      await reloadHolidays();
+      setHolidayMessage({ type: 'success', text: data.message });
+    } catch (error) {
+      setHolidayMessage({ type: 'error', text: error.response?.data?.error || 'Unable to load Tamil Nadu government holidays.' });
+    } finally {
+      setHolidayBusy(false);
+    }
+  }
 
   function changeTab(tab) {
     setSearchParams(tab === 'profile' ? {} : { tab });
@@ -168,6 +231,8 @@ export default function SettingsPage() {
   const mapEmbedUrl = geofence?.isConfigured
     ? `https://www.openstreetmap.org/export/embed.html?bbox=${Number(geofence.longitude) - 0.006}%2C${Number(geofence.latitude) - 0.004}%2C${Number(geofence.longitude) + 0.006}%2C${Number(geofence.latitude) + 0.004}&layer=mapnik&marker=${geofence.latitude}%2C${geofence.longitude}`
     : '';
+  const monthKey = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`;
+  const monthHolidays = holidays.filter((holiday) => toDateKey(holiday.date).startsWith(`${monthKey}-`));
 
   return (
     <div className="dashboard-page-content common-page-content">
@@ -210,16 +275,38 @@ export default function SettingsPage() {
           )}
           {currentTab === 'holidays' && (
             <div className="settings-section">
-              <div className="settings-section-heading"><div><h2>Company holiday calendar</h2><p>Upcoming company holidays. Holiday dates are excluded from attendance absence calculations.</p></div><CalendarDays size={18} /></div>
+              <div className="settings-section-heading"><div><h2>Holiday calendar</h2><p>View government and company holidays. Holiday dates are excluded from attendance absence calculations.</p></div><CalendarDays size={18} /></div>
+              {isHr && <div className="holiday-admin-actions">
+                <form className="holiday-create-form" onSubmit={createHoliday}>
+                  <label className="settings-field">Title<input required maxLength={120} value={holidayForm.name} onChange={(event) => setHolidayForm({ ...holidayForm, name: event.target.value })} placeholder="Holiday name" /></label>
+                  <label className="settings-field">Date<input required type="date" value={holidayForm.date} onChange={(event) => setHolidayForm({ ...holidayForm, date: event.target.value })} /></label>
+                  <label className="settings-field">Type<select value={holidayForm.type} onChange={(event) => setHolidayForm({ ...holidayForm, type: event.target.value })}><option value="COMPANY">Company</option><option value="GOVT">Govt</option></select></label>
+                  <button className="primary-button" type="submit" disabled={holidayBusy}><Plus size={15} />{holidayBusy ? 'Saving…' : 'Add Holiday'}</button>
+                </form>
+                <button className="secondary-button holiday-seed-button" type="button" onClick={loadTnHolidays} disabled={holidayBusy}><CalendarDays size={15} />Load TN Govt Holidays (2026)</button>
+              </div>}
+              {holidayMessage.text && <p className={`form-feedback ${holidayMessage.type}`} role={holidayMessage.type === 'error' ? 'alert' : 'status'}>{holidayMessage.text}</p>}
               {holidayError ? <DashboardError message={holidayError} /> : holidaysLoading ? <div className="settings-loading">Loading holiday calendar…</div> : (
-                <div className="public-holiday-list">
-                  {holidays.map((holiday) => (
-                    <article key={holiday.id}>
-                      <span className="public-holiday-date">{new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(holiday.date))}</span>
-                      <div><strong>{holiday.name}</strong><small>{new Intl.DateTimeFormat('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(holiday.date))}</small>{holiday.description && <p>{holiday.description}</p>}</div>
-                    </article>
-                  ))}
-                  {!holidays.length && <div className="settings-loading">No company holidays have been added.</div>}
+                <div className="holiday-calendar-content">
+                  <div className="holiday-month-heading">
+                    <button className="employee-icon-button" type="button" aria-label="Previous month" onClick={() => setMonthDate(new Date(monthDate.getFullYear(), monthDate.getMonth() - 1, 1))}><ChevronLeft size={17} /></button>
+                    <div><h3>{new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(monthDate)}</h3><span>Sunday weekly off</span></div>
+                    <button className="employee-icon-button" type="button" aria-label="Next month" onClick={() => setMonthDate(new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1))}><ChevronRight size={17} /></button>
+                  </div>
+                  <MonthlyCalendarGrid month={monthDate} holidays={holidays} />
+                  <div className="holiday-calendar-legend"><span><i className="holiday-govt" />Govt holiday</span><span><i className="holiday-company" />Company holiday</span><span><i className="holiday-weekly-off" />Weekly off</span></div>
+                  <div className="public-holiday-list">
+                    <h3>{new Intl.DateTimeFormat('en-IN', { month: 'long' }).format(monthDate)} holidays</h3>
+                    {monthHolidays.map((holiday) => (
+                      <article key={holiday.id}>
+                        <span className={`public-holiday-date holiday-${holiday.type === 'GOVT' ? 'govt' : 'company'}`}>{new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(holiday.date))}</span>
+                        <div><strong>{holiday.name}</strong><small>{new Intl.DateTimeFormat('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(holiday.date))}</small>{holiday.description && <p>{holiday.description}</p>}</div>
+                        <span className={`holiday-type-badge holiday-${holiday.type === 'GOVT' ? 'govt' : 'company'}`}>{holiday.type === 'GOVT' ? 'Govt' : 'Company'}</span>
+                        {isHr && <button className="holiday-delete-button" type="button" onClick={() => removeHoliday(holiday)} disabled={holidayBusy} aria-label={`Delete ${holiday.name}`} title="Delete holiday"><Trash2 size={15} /></button>}
+                      </article>
+                    ))}
+                    {!monthHolidays.length && <div className="settings-loading">No holidays this month.</div>}
+                  </div>
                 </div>
               )}
             </div>

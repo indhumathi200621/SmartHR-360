@@ -3,12 +3,6 @@ import { Eye, EyeOff, LockKeyhole, Mail, MapPin, Sparkles, UserRound } from 'luc
 import { Navigate, useNavigate } from 'react-router-dom';
 import useAuth from '../context/useAuth';
 
-const demoAccounts = [
-  { title: 'HR Manager', email: 'priya.hr@virtualtechservices.com', initials: 'HR' },
-  { title: 'Team Leader', email: 'karthik.tl@virtualtechservices.com', initials: 'TL' },
-  { title: 'Employee', email: 'divya.emp@virtualtechservices.com', initials: 'EM' },
-];
-
 const destinations = {
   HR_MANAGER: '/hr',
   TEAM_LEADER: '/tl',
@@ -36,12 +30,6 @@ export default function LoginPage() {
 
   function updateField(event) {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
-  }
-
-  function fillDemo(account) {
-    setForm((current) => ({ ...current, email: account.email, password: 'Password@123' }));
-    setIsActivation(false);
-    setError('');
   }
 
   async function handleSubmit(event) {
@@ -139,26 +127,6 @@ export default function LoginPage() {
               {submitting ? 'Please wait…' : isActivation ? 'Activate Account' : 'Sign In'}
             </button>
           </form>
-
-          {!isActivation && (
-            <div className="demo-section">
-              <div className="demo-heading"><Sparkles size={15} /> Quick Demo Role Fill</div>
-              <div className="demo-pills">
-                {demoAccounts.map((account) => (
-                  <button
-                    type="button"
-                    className="demo-pill"
-                    key={account.email}
-                    onClick={() => fillDemo(account)}
-                    aria-label={`Fill ${account.title} demo credentials`}
-                  >
-                    <span>{account.initials}</span>{account.title}
-                  </button>
-                ))}
-              </div>
-              <p className="demo-password">Demo password: <strong>Password@123</strong></p>
-            </div>
-          )}
 
           <p className="office-note"><MapPin size={15} /> Virtual Tech Services • Ambattur, Chennai</p>
         </section>

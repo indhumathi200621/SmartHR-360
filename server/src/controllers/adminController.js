@@ -30,6 +30,21 @@ function dateOffset(dateString, days) {
   return date.toISOString().slice(0, 10);
 }
 
+const TN_GOVT_HOLIDAYS_2026 = [
+  { name: "New Year's Day", date: '2026-01-01' },
+  { name: 'Pongal', date: '2026-01-14' },
+  { name: 'Thiruvalluvar Day', date: '2026-01-15' },
+  { name: 'Uzhavar Thirunal', date: '2026-01-16' },
+  { name: 'Republic Day', date: '2026-01-26' },
+  { name: 'Tamil New Year', date: '2026-04-14' },
+  { name: 'May Day', date: '2026-05-01' },
+  { name: 'Independence Day', date: '2026-08-15' },
+  { name: 'Gandhi Jayanti', date: '2026-10-02' },
+  { name: 'Ayudha Pooja', date: '2026-10-19' },
+  { name: 'Deepavali', date: '2026-11-08' },
+  { name: 'Christmas', date: '2026-12-25' },
+];
+
 const getShifts = asyncHandler(async (_req, res) => {
   const shifts = await prisma.shift.findMany({
     orderBy: [{ isActive: 'desc' }, { startTime: 'asc' }, { name: 'asc' }],
@@ -143,24 +158,30 @@ const getHolidays = asyncHandler(async (_req, res) => {
   const holidays = await prisma.holiday.findMany({
     where: { isActive: true },
     orderBy: [{ date: 'asc' }, { name: 'asc' }],
-    select: { id: true, name: true, date: true, description: true },
+    select: { id: true, name: true, date: true, type: true, description: true },
   });
   return res.json(holidays);
 });
 
 const createHoliday = asyncHandler(async (req, res) => {
-  const { name, date, description } = req.body || {};
+  const { name, date, type = 'COMPANY', description } = req.body || {};
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
     return validationError(res, 'Holiday name is required and must be 120 characters or fewer');
   }
   if (!validDate(date)) return validationError(res, 'Holiday date must use YYYY-MM-DD format');
+  if (!['GOVT', 'COMPANY'].includes(type)) return validationError(res, 'Holiday type must be GOVT or COMPANY');
   if (description !== undefined && description !== null && typeof description !== 'string') {
     return validationError(res, 'Holiday description must be text');
   }
   try {
     const holiday = await prisma.$transaction(async (tx) => {
       const created = await tx.holiday.create({
-        data: { name: name.trim(), date: parseDate(date), description: description ? description.trim() : null },
+        data: {
+          name: name.trim(),
+          date: parseDate(date),
+          type,
+          description: description ? description.trim() : null,
+        },
       });
       await tx.auditLog.create({
         data: {
@@ -169,7 +190,7 @@ const createHoliday = asyncHandler(async (req, res) => {
           entityType: 'Holiday',
           entityId: created.id,
           ipAddress: req.ip,
-          metadata: { name: created.name, date },
+          metadata: { name: created.name, date, type },
         },
       });
       return created;
@@ -180,6 +201,30 @@ const createHoliday = asyncHandler(async (req, res) => {
     if (error.code === 'P2002') return res.status(409).json({ error: 'This holiday already exists' });
     throw error;
   }
+});
+
+const seedTnGovtHolidays = asyncHandler(async (req, res) => {
+  const holidays = await prisma.$transaction(async (tx) => {
+    const seeded = [];
+    for (const holiday of TN_GOVT_HOLIDAYS_2026) {
+      seeded.push(await tx.holiday.upsert({
+        where: { name_date: { name: holiday.name, date: parseDate(holiday.date) } },
+        update: { type: 'GOVT', isActive: true },
+        create: { ...holiday, date: parseDate(holiday.date), type: 'GOVT' },
+      }));
+    }
+    await tx.auditLog.create({
+      data: {
+        actorId: req.user.id,
+        action: 'SEED_TN_GOVT_HOLIDAYS',
+        entityType: 'Holiday',
+        ipAddress: req.ip,
+        metadata: { year: 2026, count: seeded.length },
+      },
+    });
+    return seeded;
+  });
+  return res.json({ message: 'Tamil Nadu government holidays for 2026 are loaded', count: holidays.length });
 });
 
 const deleteHoliday = asyncHandler(async (req, res) => {
@@ -300,5 +345,6 @@ module.exports = {
   getHolidays,
   getShifts,
   getWeeklyOffs,
+  seedTnGovtHolidays,
   updateWeeklyOffs,
 };

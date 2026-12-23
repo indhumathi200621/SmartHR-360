@@ -1,0 +1,4 @@
+CREATE TYPE "HolidayType" AS ENUM ('GOVT', 'COMPANY');
+
+ALTER TABLE "Holiday"
+ADD COLUMN "type" "HolidayType" NOT NULL DEFAULT 'COMPANY';

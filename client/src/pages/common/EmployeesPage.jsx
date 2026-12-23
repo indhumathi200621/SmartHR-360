@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  AlertCircle, Building2, Camera, Check, CheckCircle2, ChevronDown, Fingerprint, Mail, Pencil, Plus, Search, ShieldCheck, Users, UserRound, X,
+  AlertCircle, Building2, Camera, Check, CheckCircle2, ChevronDown, Fingerprint, Mail, Pencil, Plus, Search, ShieldCheck, Trash2, Users, UserRound, X,
 } from 'lucide-react';
 import * as faceapi from '@vladmandic/face-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -267,6 +267,7 @@ export default function EmployeesPage() {
   const [faceModalEnrollment, setFaceModalEnrollment] = useState(null);
   const [faceModalError, setFaceModalError] = useState('');
   const [removingFace, setRemovingFace] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -443,6 +444,22 @@ export default function EmployeesPage() {
     }
   }
 
+  async function confirmDeleteEmployee() {
+    if (!deleteTarget) return;
+    setSaving(true);
+    setFormError('');
+    try {
+      await api.delete(`/employees/${deleteTarget.id}`);
+      setModal('');
+      setDeleteTarget(null);
+      await loadData();
+    } catch (requestError) {
+      setFormError(requestError.response?.data?.error || 'Unable to delete this employee.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function openTeams() {
     setTeamForm({ name: '', leaderId: '', departmentId: '', memberIds: [] });
     setFormError('');
@@ -506,7 +523,7 @@ export default function EmployeesPage() {
                   <div className="employee-card-meta"><span><UserRound size={14} />{person.employeeId}</span><span><Mail size={14} />{person.email}</span></div>
                   <div className="employee-assignment-row"><span><Building2 size={14} />{person.department?.name || 'No department'}</span><span><Users size={14} />{person.team?.name || 'No team'}</span></div>
                   {person.leaveBalances?.length > 0 && <div className="employee-leave-summary"><strong>Leave balance</strong><span>{person.leaveBalances.map((balance) => `${balance.leaveType.code} ${Math.max(0, balance.allocatedDays - balance.usedDays)}`).join(' · ')}</span></div>}
-                  {isHr && <div className="employee-card-actions"><span className={`employee-role-tag role-${person.role.toLowerCase()}`}>{roleName(person.role)}</span><button className="employee-icon-button" type="button" onClick={() => openEditEmployee(person)} aria-label={`Edit ${fullName(person)}`} title="Edit employee"><Pencil size={15} /></button><button className={`employee-toggle${person.isActive ? ' active' : ''}`} type="button" onClick={() => toggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button><button className="employee-face-action" type="button" onClick={() => openFaceEnrollment(person)}><Fingerprint size={13} />Reset / Re-enroll Face</button></div>}
+                  {isHr && <div className="employee-card-actions"><span className={`employee-role-tag role-${person.role.toLowerCase()}`}>{roleName(person.role)}</span><button className="employee-icon-button" type="button" onClick={() => openEditEmployee(person)} aria-label={`Edit ${fullName(person)}`} title="Edit employee"><Pencil size={15} /></button>{person.id !== user.id && <button className="employee-icon-button employee-delete-button" type="button" onClick={() => { setDeleteTarget(person); setFormError(''); setModal('delete-employee'); }} aria-label={`Delete ${fullName(person)}`} title="Delete employee"><Trash2 size={15} /></button>}<button className={`employee-toggle${person.isActive ? ' active' : ''}`} type="button" onClick={() => toggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button><button className="employee-face-action" type="button" onClick={() => openFaceEnrollment(person)}><Fingerprint size={13} />Reset / Re-enroll Face</button></div>}
                 </motion.article>
               ))}
             </div>
@@ -515,6 +532,14 @@ export default function EmployeesPage() {
       )}
 
       <AnimatePresence>
+        {modal === 'delete-employee' && deleteTarget && <Modal title="Delete employee?" description="This permanently removes the account and its related employee records." onClose={() => { setModal(''); setDeleteTarget(null); setFormError(''); }}>
+          <p className="employee-delete-summary"><strong>{fullName(deleteTarget)}</strong><span>{deleteTarget.employeeId} · {deleteTarget.email}</span></p>
+          {formError && <p className="form-feedback error" role="alert">{formError}</p>}
+          <div className="employee-modal-actions">
+            <button className="secondary-button" type="button" onClick={() => { setModal(''); setDeleteTarget(null); setFormError(''); }} disabled={saving}>Cancel</button>
+            <button className="primary-button employee-delete-confirm" type="button" onClick={confirmDeleteEmployee} disabled={saving}>{saving ? 'Deleting…' : 'Delete employee'}</button>
+          </div>
+        </Modal>}
         {modal === 'employee' && <Modal title={editingId ? 'Edit employee' : 'Add employee'} description={editingId ? 'Update role, department, designation, and team assignment.' : 'Create a new account and assign it to a department or team.'} onClose={() => setModal('')}>
           <form className="employee-form" onSubmit={submitEmployee}>
             {!editingId && <div className="employee-wizard-progress"><span className={employeeStep === 1 ? 'current' : 'complete'}>1. Employee details</span><span className={employeeStep === 2 ? 'current' : ''}>2. Face enrollment</span></div>}
